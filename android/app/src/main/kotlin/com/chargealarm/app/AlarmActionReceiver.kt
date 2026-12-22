@@ -12,13 +12,32 @@ class AlarmActionReceiver : BroadcastReceiver() {
             }
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                val prefs = context.getSharedPreferences(
+                    BatteryMonitoringService.PREFS_NAME,
+                    Context.MODE_PRIVATE
+                )
                 val enabled = prefs.getBoolean("flutter.alarm_protection_enabled", true)
                 if (enabled) {
-                    val targetLevel = prefs.getLong("flutter.target_percentage", 80L).toInt()
-                    val musicPlatform = prefs.getString("flutter.music_platform", "Spotify") ?: "Spotify"
-                    val musicUri = prefs.getString("flutter.music_uri", "") ?: ""
-                    BatteryMonitoringService.startMonitoring(context, targetLevel, musicPlatform, musicUri)
+                    val targetLevel = prefs.getLong(BatteryMonitoringService.PREF_TARGET, 80L).toInt()
+                    val musicPlatform = prefs.getString(
+                        BatteryMonitoringService.PREF_PLATFORM,
+                        BatteryMonitoringService.DEFAULT_PLATFORM
+                    ) ?: BatteryMonitoringService.DEFAULT_PLATFORM
+                    val rawUri = prefs.getString(BatteryMonitoringService.PREF_URI, "") ?: ""
+                    val storedMode = prefs.getString(BatteryMonitoringService.PREF_TRIGGER_MODE, null)
+                    val resolvedMode = BatteryMonitoringService.resolveTriggerMode(
+                        storedMode,
+                        musicPlatform,
+                        rawUri
+                    )
+                    val sanitizedUri = if (resolvedMode == BatteryMonitoringService.MODE_DEFAULT) "" else rawUri
+                    BatteryMonitoringService.startMonitoring(
+                        context,
+                        targetLevel,
+                        musicPlatform,
+                        sanitizedUri,
+                        resolvedMode
+                    )
                 }
             }
         }

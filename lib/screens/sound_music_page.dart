@@ -99,20 +99,55 @@ class SoundMusicPage extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Row(
+                        Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              'Alarm Song / Music Source',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
+                            const Expanded(
+                              child: Text(
+                                'Alarm Song / Music Source',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                ),
                               ),
                             ),
-                            Text(
-                              'Choose source',
-                              style: TextStyle(color: SmartChargeColors.textMuted, fontSize: 11),
+                            const SizedBox(width: 8),
+                            Builder(
+                              builder: (_) {
+                                final isCustom = BatteryService.resolveTriggerMode(
+                                      selectedPlatform,
+                                      uriController.text.trim(),
+                                    ) ==
+                                    BatteryService.modeCustom;
+                                final badgeColor = isCustom
+                                    ? SmartChargeColors.blueGlow
+                                    : SmartChargeColors.greenGlow;
+                                return Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: badgeColor.withOpacity(0.16),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: badgeColor.withOpacity(0.65),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    isCustom ? 'CUSTOM TRIGGER' : 'DEFAULT MODE',
+                                    style: TextStyle(
+                                      color: badgeColor,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.4,
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                           ],
                         ),
@@ -375,7 +410,13 @@ class SoundMusicPage extends StatelessWidget {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  'Dual Alert: Wakes screen, launches $selectedPlatform & plays loud backup alarm.',
+                                  BatteryService.resolveTriggerMode(
+                                            selectedPlatform,
+                                            uriController.text.trim(),
+                                          ) ==
+                                          BatteryService.modeCustom
+                                      ? 'Single Mode: Default alarm is suppressed. Only $selectedPlatform trigger will run.'
+                                      : 'Single Mode: Custom triggers are disabled. Only the default system alarm will ring.',
                                   style: const TextStyle(color: SmartChargeColors.textSecondary, fontSize: 11.5),
                                 ),
                               ),

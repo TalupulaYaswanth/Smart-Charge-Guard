@@ -124,9 +124,22 @@ class ClockAlarmService extends ChangeNotifier {
 
       firingAlarmNotifier.value = alarm;
       final prefs = await SharedPreferences.getInstance();
-      final platform = prefs.getString('music_platform') ?? 'Default Ringtone/URL';
-      final uri = prefs.getString('music_uri') ?? '';
-      await BatteryService.instance.triggerMusicPlayback(platform, uri);
+      final platform =
+          prefs.getString('music_platform') ?? BatteryService.defaultPlatform;
+      final rawUri = prefs.getString('music_uri') ?? '';
+      final storedMode = prefs.getString('alarm_trigger_mode');
+      final resolvedMode = BatteryService.resolveTriggerMode(
+        platform,
+        rawUri,
+        explicitMode: storedMode,
+      );
+      final sanitizedUri =
+          resolvedMode == BatteryService.modeDefault ? '' : rawUri.trim();
+      await BatteryService.instance.triggerMusicPlayback(
+        platform,
+        sanitizedUri,
+        triggerMode: resolvedMode,
+      );
 
       // Disable one-time alarm after triggering
       if (alarm.repeatDays.isEmpty) {

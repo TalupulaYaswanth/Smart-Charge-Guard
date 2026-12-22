@@ -79,7 +79,7 @@ class _AppShellScreenState extends State<AppShellScreen> {
 
   AppDestination _currentDestination = AppDestination.dashboard;
 
-  String _selectedPlatform = 'Search Songs';
+  String _selectedPlatform = BatteryService.defaultPlatform;
   String _selectedSongTitle = 'Crystal Chime Alert';
   String _selectedSongArtist = 'Built-in Tone';
   String? _selectedSongArtwork;
@@ -131,9 +131,21 @@ class _AppShellScreenState extends State<AppShellScreen> {
     final isYtMusic = await _batteryService.isAppInstalled('com.google.android.apps.youtube.music');
 
     if (!mounted) return;
+    final storedPlatform =
+        prefs.getString('music_platform') ?? BatteryService.defaultPlatform;
+    final storedUri = prefs.getString('music_uri') ?? '';
+    final storedMode = prefs.getString('alarm_trigger_mode');
+    final resolvedMode = BatteryService.resolveTriggerMode(
+      storedPlatform,
+      storedUri,
+      explicitMode: storedMode,
+    );
+    final sanitizedUri =
+        resolvedMode == BatteryService.modeDefault ? '' : storedUri;
+
     setState(() {
-      _selectedPlatform = prefs.getString('music_platform') ?? 'Search Songs';
-      _uriController.text = prefs.getString('music_uri') ?? '';
+      _selectedPlatform = storedPlatform;
+      _uriController.text = sanitizedUri;
       _selectedSongTitle = prefs.getString('selected_song_title') ?? 'Crystal Chime Alert';
       _selectedSongArtist = prefs.getString('selected_song_artist') ?? 'Built-in Tone';
       _selectedSongArtwork = prefs.getString('selected_song_artwork');
@@ -145,14 +157,28 @@ class _AppShellScreenState extends State<AppShellScreen> {
       _isYtMusicInstalled = isYtMusic;
     });
 
+    await prefs.setString('alarm_trigger_mode', resolvedMode);
+    if (storedUri != sanitizedUri) {
+      await prefs.setString('music_uri', sanitizedUri);
+    }
+
     _batteryService.setProtectionActive(_isProtectionActive);
   }
 
   Future<void> _savePreferences({bool showFeedback = true}) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('music_platform', _selectedPlatform);
-    await prefs.setString('music_uri', _uriController.text.trim());
-    await prefs.setInt('target_percentage', _targetPercentage);
+    final trimmedUri = _uriController.text.trim();
+    final resolvedMode = BatteryService.resolveTriggerMode(
+      _selectedPlatform,
+      trimmedUri,
+    );
+    final sanitizedUri =
+        resolvedMode == BatteryService.modeDefault ? '' : trimmedUri;
+
+    if (_uriController.text != sanitizedUri) {
+      _uriController.text = sanitizedUri;
+    }
+
     await prefs.setString('selected_song_title', _selectedSongTitle);
     await prefs.setString('selected_song_artist', _selectedSongArtist);
     if (_selectedSongArtwork != null) {
@@ -164,13 +190,21 @@ class _AppShellScreenState extends State<AppShellScreen> {
     await _batteryService.updateConfig(
       targetLevel: _targetPercentage,
       musicPlatform: _selectedPlatform,
-      musicUri: _uriController.text.trim(),
+      musicUri: sanitizedUri,
+      triggerMode: resolvedMode,
     );
 
+    if (mounted) {
+      setState(() {});
+    }
+
     if (showFeedback && mounted) {
+      final modeLabel = resolvedMode == BatteryService.modeCustom
+          ? 'Custom Trigger'
+          : 'Default Alarm';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Saved: $_selectedPlatform config updated!'),
+          content: Text('Saved: $_selectedPlatform ($modeLabel active)'),
           backgroundColor: SmartChargeColors.greenPrimary,
           duration: const Duration(seconds: 2),
         ),
@@ -234,33 +268,48 @@ class _AppShellScreenState extends State<AppShellScreen> {
   }
 
   Future<void> _onPlatformSelected(String platform) async {
+    if (_batteryService.alarmTriggeredNotifier.value ||
+        _clockService.firingAlarmNotifier.value != null) {
+      _clockService.clearFiringAlarm();
+      await _batteryService.stopAlarm();
+    }
+
+    final currentUri = _uriController.text.trim().toLowerCase();
     setState(() {
       _selectedPlatform = platform;
       if (platform == 'Spotify') {
-        if (_uriController.text.contains('itunes') || _uriController.text.contains('saavn')) {
+        if (!currentUri.startsWith('spotify:') &&
+            !currentUri.contains('open.spotify.com')) {
           _uriController.text = '';
         }
         _selectedSongTitle = 'Spotify Music Alarm';
         _selectedSongArtist = 'Opens Spotify & Plays Track';
         _selectedSongArtwork = null;
       } else if (platform == 'JioSaavn') {
-        if (_uriController.text.contains('itunes') || _uriController.text.contains('spotify')) {
+        if (!currentUri.startsWith('jiosaavn:') &&
+            !currentUri.contains('jiosaavn.com')) {
           _uriController.text = '';
         }
         _selectedSongTitle = 'JioSaavn Music Alarm';
         _selectedSongArtist = 'Opens JioSaavn & Plays Track';
         _selectedSongArtwork = null;
       } else if (platform == 'YouTube Music') {
-        if (_uriController.text.contains('itunes') || _uriController.text.contains('spotify')) {
+        if (!currentUri.contains('youtube.com') &&
+            !currentUri.contains('youtu.be')) {
           _uriController.text = '';
         }
         _selectedSongTitle = 'YouTube Music Alarm';
         _selectedSongArtist = 'Opens YouTube Music & Plays Track';
         _selectedSongArtwork = null;
-      } else if (platform == 'Default Ringtone/URL') {
-        if (_uriController.text.contains('itunes') || _uriController.text.contains('spotify')) {
+      } else if (platform == 'Search Songs') {
+        if (!BatteryService.isDirectStreamUrl(currentUri)) {
           _uriController.text = '';
+          _selectedSongTitle = 'Crystal Chime Alert';
+          _selectedSongArtist = 'Built-in Tone';
+          _selectedSongArtwork = null;
         }
+      } else if (platform == 'Default Ringtone/URL') {
+        _uriController.text = '';
         _selectedSongTitle = 'Crystal Chime Alert';
         _selectedSongArtist = 'Loud Built-in Alarm Sound';
         _selectedSongArtwork = null;
@@ -277,9 +326,14 @@ class _AppShellScreenState extends State<AppShellScreen> {
       backgroundColor: Colors.transparent,
       builder: (_) => TrackSelectorModal(
         onTrackSelected: (AlarmTrack track) async {
+          if (_batteryService.alarmTriggeredNotifier.value ||
+              _clockService.firingAlarmNotifier.value != null) {
+            _clockService.clearFiringAlarm();
+            await _batteryService.stopAlarm();
+          }
           setState(() {
             _selectedPlatform = track.source == 'fallback'
-                ? 'Default Ringtone/URL'
+                ? BatteryService.defaultPlatform
                 : 'Search Songs';
             _uriController.text = track.source == 'fallback' ? '' : track.previewUrl;
             _selectedSongTitle = track.title;
@@ -311,14 +365,20 @@ class _AppShellScreenState extends State<AppShellScreen> {
 
   Future<void> _testAlarm() async {
     await _savePreferences(showFeedback: false);
+    final trimmedUri = _uriController.text.trim();
+    final mode = BatteryService.resolveTriggerMode(_selectedPlatform, trimmedUri);
     await _batteryService.triggerMusicPlayback(
       _selectedPlatform,
-      _uriController.text.trim(),
+      mode == BatteryService.modeDefault ? '' : trimmedUri,
+      triggerMode: mode,
     );
     if (mounted) {
+      final modeLabel = mode == BatteryService.modeCustom
+          ? 'Custom Trigger'
+          : 'Default Alarm';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Testing $_selectedPlatform Alarm! Ringing now…'),
+          content: Text('Testing $_selectedPlatform ($modeLabel)…'),
           backgroundColor: SmartChargeColors.bluePrimary,
           duration: const Duration(seconds: 3),
         ),

@@ -83,9 +83,17 @@ class MainActivity: FlutterActivity() {
             when (call.method) {
                 "startMonitoring" -> {
                     val targetLevel = (call.argument<Number>("targetLevel"))?.toInt() ?: 80
-                    val musicPlatform = call.argument<String>("musicPlatform") ?: "Spotify"
+                    val musicPlatform = call.argument<String>("musicPlatform")
+                        ?: BatteryMonitoringService.DEFAULT_PLATFORM
                     val musicUri = call.argument<String>("musicUri") ?: ""
-                    BatteryMonitoringService.startMonitoring(this, targetLevel, musicPlatform, musicUri)
+                    val triggerMode = call.argument<String>("triggerMode")
+                    BatteryMonitoringService.startMonitoring(
+                        this,
+                        targetLevel,
+                        musicPlatform,
+                        musicUri,
+                        triggerMode
+                    )
                     result.success(true)
                 }
                 "stopMonitoring" -> {
@@ -93,9 +101,11 @@ class MainActivity: FlutterActivity() {
                     result.success(true)
                 }
                 "testAlarm" -> {
-                    val musicPlatform = call.argument<String>("musicPlatform") ?: "Spotify"
+                    val musicPlatform = call.argument<String>("musicPlatform")
+                        ?: BatteryMonitoringService.DEFAULT_PLATFORM
                     val musicUri = call.argument<String>("musicUri") ?: ""
-                    BatteryMonitoringService.testAlarm(this, musicPlatform, musicUri)
+                    val triggerMode = call.argument<String>("triggerMode")
+                    BatteryMonitoringService.testAlarm(this, musicPlatform, musicUri, triggerMode)
                     result.success(true)
                 }
                 "stopAlarm" -> {

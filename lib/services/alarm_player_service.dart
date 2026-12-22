@@ -32,7 +32,12 @@ class AlarmPlayerService extends ChangeNotifier {
     _isPlaying = true;
     notifyListeners();
 
-    await BatteryService.instance.triggerMusicPlayback(track.source, track.previewUrl);
+    final mode = BatteryService.resolveTriggerMode(track.source, track.previewUrl);
+    await BatteryService.instance.triggerMusicPlayback(
+      track.source,
+      mode == BatteryService.modeDefault ? '' : track.previewUrl,
+      triggerMode: mode,
+    );
   }
 
   /// Plays short preview of a track
@@ -41,7 +46,12 @@ class AlarmPlayerService extends ChangeNotifier {
     _isPlaying = true;
     notifyListeners();
 
-    await BatteryService.instance.triggerMusicPlayback(track.source, track.previewUrl);
+    final mode = BatteryService.resolveTriggerMode(track.source, track.previewUrl);
+    await BatteryService.instance.triggerMusicPlayback(
+      track.source,
+      mode == BatteryService.modeDefault ? '' : track.previewUrl,
+      triggerMode: mode,
+    );
   }
 
   Future<void> stop() async {

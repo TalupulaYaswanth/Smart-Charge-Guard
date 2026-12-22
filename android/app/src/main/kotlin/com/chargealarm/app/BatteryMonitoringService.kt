@@ -40,18 +40,65 @@ class BatteryMonitoringService : Service() {
         const val NOTIFICATION_ALARM_ID = 8080
         const val CHANNEL_MONITOR = "charge_monitor_channel"
         const val CHANNEL_ALARM = "charge_alarm_alert_channel"
+        const val CHANNEL_ALARM_SILENT = "charge_alarm_silent_channel"
+
+        const val MODE_DEFAULT = "default"
+        const val MODE_CUSTOM = "custom"
+        const val DEFAULT_PLATFORM = "Default Ringtone/URL"
+
+        const val PREFS_NAME = "FlutterSharedPreferences"
+        const val PREF_TARGET = "flutter.target_percentage"
+        const val PREF_PLATFORM = "flutter.music_platform"
+        const val PREF_URI = "flutter.music_uri"
+        const val PREF_TRIGGER_MODE = "flutter.alarm_trigger_mode"
 
         private var isServiceRunning = false
         private var isAlarmActive = false
         private var lastBatteryLevel = 0
         private var lastIsCharging = false
 
-        fun startMonitoring(context: Context, targetLevel: Int, platform: String, uri: String) {
+        fun isCustomAppPlatform(platform: String): Boolean {
+            return platform.contains("Spotify", ignoreCase = true) ||
+                platform.contains("JioSaavn", ignoreCase = true) ||
+                platform.contains("YouTube", ignoreCase = true)
+        }
+
+        fun isDirectStreamUrl(uri: String): Boolean {
+            val trimmed = uri.trim()
+            return (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)) &&
+                !trimmed.contains("open.spotify.com", ignoreCase = true) &&
+                !trimmed.contains("jiosaavn.com", ignoreCase = true) &&
+                !trimmed.contains("youtube.com", ignoreCase = true) &&
+                !trimmed.contains("youtu.be", ignoreCase = true)
+        }
+
+        fun resolveTriggerMode(explicitMode: String?, platform: String, uri: String): String {
+            val hasCustomTarget = isCustomAppPlatform(platform) || isDirectStreamUrl(uri)
+            if (explicitMode.equals(MODE_DEFAULT, ignoreCase = true) && !hasCustomTarget) {
+                return MODE_DEFAULT
+            }
+            if (explicitMode.equals(MODE_CUSTOM, ignoreCase = true)) {
+                return if (hasCustomTarget) MODE_CUSTOM else MODE_DEFAULT
+            }
+            return if (hasCustomTarget) MODE_CUSTOM else MODE_DEFAULT
+        }
+
+        fun startMonitoring(
+            context: Context,
+            targetLevel: Int,
+            platform: String,
+            uri: String,
+            triggerMode: String? = null
+        ) {
+            val resolvedMode = resolveTriggerMode(triggerMode, platform, uri)
+            val sanitizedUri = if (resolvedMode == MODE_DEFAULT) "" else uri.trim()
             val intent = Intent(context, BatteryMonitoringService::class.java).apply {
                 action = ACTION_START_MONITORING
                 putExtra("targetLevel", targetLevel)
                 putExtra("musicPlatform", platform)
-                putExtra("musicUri", uri)
+                putExtra("musicUri", sanitizedUri)
+                putExtra("triggerMode", resolvedMode)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -67,11 +114,19 @@ class BatteryMonitoringService : Service() {
             context.startService(intent)
         }
 
-        fun testAlarm(context: Context, platform: String, uri: String) {
+        fun testAlarm(
+            context: Context,
+            platform: String,
+            uri: String,
+            triggerMode: String? = null
+        ) {
+            val resolvedMode = resolveTriggerMode(triggerMode, platform, uri)
+            val sanitizedUri = if (resolvedMode == MODE_DEFAULT) "" else uri.trim()
             val intent = Intent(context, BatteryMonitoringService::class.java).apply {
                 action = ACTION_TEST_ALARM
                 putExtra("musicPlatform", platform)
-                putExtra("musicUri", uri)
+                putExtra("musicUri", sanitizedUri)
+                putExtra("triggerMode", resolvedMode)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -284,8 +339,9 @@ class BatteryMonitoringService : Service() {
     private var isReceiverRegistered = false
 
     private var targetLevel: Int = 80
-    private var musicPlatform: String = "Spotify"
+    private var musicPlatform: String = DEFAULT_PLATFORM
     private var musicUri: String = ""
+    private var triggerMode: String = MODE_DEFAULT
     private var currentLevel: Int = 0
     private var isCharging: Boolean = false
     private var hasFiredThisCycle: Boolean = false
@@ -319,8 +375,31 @@ class BatteryMonitoringService : Service() {
         }
     }
 
+    private fun loadPersistedConfig() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        targetLevel = prefs.getLong(PREF_TARGET, 80L).toInt()
+        musicPlatform = prefs.getString(PREF_PLATFORM, DEFAULT_PLATFORM) ?: DEFAULT_PLATFORM
+        musicUri = prefs.getString(PREF_URI, "") ?: ""
+        val storedMode = prefs.getString(PREF_TRIGGER_MODE, null)
+        triggerMode = resolveTriggerMode(storedMode, musicPlatform, musicUri)
+        if (triggerMode == MODE_DEFAULT) {
+            musicUri = ""
+        }
+    }
+
+    private fun persistConfig() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putLong(PREF_TARGET, targetLevel.toLong())
+            .putString(PREF_PLATFORM, musicPlatform)
+            .putString(PREF_URI, musicUri)
+            .putString(PREF_TRIGGER_MODE, triggerMode)
+            .apply()
+    }
+
     override fun onCreate() {
         super.onCreate()
+        loadPersistedConfig()
         createNotificationChannels()
         acquireMonitorWakeLock()
     }
@@ -330,15 +409,50 @@ class BatteryMonitoringService : Service() {
 
         when (action) {
             ACTION_START_MONITORING, ACTION_UPDATE_CONFIG -> {
-                targetLevel = intent?.getIntExtra("targetLevel", targetLevel) ?: targetLevel
-                musicPlatform = intent?.getStringExtra("musicPlatform") ?: musicPlatform
-                musicUri = intent?.getStringExtra("musicUri") ?: musicUri
+                val previousMode = triggerMode
+                val previousPlatform = musicPlatform
+                val previousUri = musicUri
+
+                loadPersistedConfig()
+
+                if (intent != null) {
+                    if (intent.hasExtra("targetLevel")) {
+                        targetLevel = intent.getIntExtra("targetLevel", targetLevel)
+                    }
+                    if (intent.hasExtra("musicPlatform")) {
+                        musicPlatform = intent.getStringExtra("musicPlatform") ?: musicPlatform
+                    }
+                    if (intent.hasExtra("musicUri")) {
+                        musicUri = intent.getStringExtra("musicUri") ?: ""
+                    }
+                    val explicitMode = if (intent.hasExtra("triggerMode")) {
+                        intent.getStringExtra("triggerMode")
+                    } else {
+                        null
+                    }
+                    triggerMode = resolveTriggerMode(explicitMode, musicPlatform, musicUri)
+                    if (triggerMode == MODE_DEFAULT) {
+                        musicUri = ""
+                    }
+                    persistConfig()
+                }
+
+                val modeOrTargetChanged = previousMode != triggerMode ||
+                    previousPlatform != musicPlatform ||
+                    previousUri != musicUri
+                if (modeOrTargetChanged && isAlarmFiring) {
+                    dismissAlarm()
+                } else if (modeOrTargetChanged) {
+                    stopAlarmAudio()
+                    if (triggerMode == MODE_DEFAULT && isCustomAppPlatform(previousPlatform)) {
+                        sendMediaPauseBroadcast(this)
+                    }
+                }
 
                 isServiceRunning = true
                 startServiceForeground()
                 registerBatteryReceiver()
 
-                // Read immediate battery status
                 val initialBattery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                 if (initialBattery != null) {
                     handleBatteryIntent(initialBattery)
@@ -350,9 +464,29 @@ class BatteryMonitoringService : Service() {
                 stopSelf()
             }
             ACTION_TEST_ALARM -> {
-                musicPlatform = intent?.getStringExtra("musicPlatform") ?: musicPlatform
-                musicUri = intent?.getStringExtra("musicUri") ?: musicUri
-                triggerAlarmExecution()
+                loadPersistedConfig()
+                val testPlatform = if (intent != null && intent.hasExtra("musicPlatform")) {
+                    intent.getStringExtra("musicPlatform") ?: musicPlatform
+                } else {
+                    musicPlatform
+                }
+                val testUri = if (intent != null && intent.hasExtra("musicUri")) {
+                    intent.getStringExtra("musicUri") ?: ""
+                } else {
+                    musicUri
+                }
+                val testExplicitMode = if (intent != null && intent.hasExtra("triggerMode")) {
+                    intent.getStringExtra("triggerMode")
+                } else {
+                    triggerMode
+                }
+                val testMode = resolveTriggerMode(testExplicitMode, testPlatform, testUri)
+                val sanitizedTestUri = if (testMode == MODE_DEFAULT) "" else testUri.trim()
+                triggerAlarmExecution(
+                    platform = testPlatform,
+                    uri = sanitizedTestUri,
+                    explicitMode = testMode
+                )
             }
             ACTION_STOP_ALARM -> {
                 dismissAlarm()
@@ -450,26 +584,36 @@ class BatteryMonitoringService : Service() {
         }
     }
 
-    private fun triggerAlarmExecution() {
+    private fun triggerAlarmExecution(
+        platform: String = musicPlatform,
+        uri: String = musicUri,
+        explicitMode: String? = triggerMode
+    ) {
+        val activeMode = resolveTriggerMode(explicitMode, platform, uri)
+
+        stopAlarmAudio()
+        stopVibrating()
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.cancel(NOTIFICATION_ALARM_ID)
+
         isAlarmFiring = true
         isAlarmActive = true
 
-        // 1. Wake device screen up from sleep mode
         wakeScreenUp()
-
-        // 2. Start repeating pulsing vibration
         startVibrating()
 
-        // 3. Play alarm audio / song loud on ALARM audio stream (audible safety backup)
-        startAlarmAudio(musicPlatform, musicUri)
+        if (activeMode == MODE_CUSTOM) {
+            if (isCustomAppPlatform(platform)) {
+                launchMusicApp(this, platform, uri)
+            } else if (isDirectStreamUrl(uri)) {
+                startCustomStreamOnly(uri)
+            }
+        } else {
+            sendMediaPauseBroadcast(this)
+            playDefaultSystemAlarmOnly()
+        }
 
-        // 4. Launch target music platform app (Spotify, JioSaavn, YouTube Music, etc.)
-        launchMusicApp(this, musicPlatform, musicUri)
-
-        // 5. Show high-priority heads-up & full-screen notification
-        showAlarmNotification()
-
-        // 6. Notify Flutter UI
+        showAlarmNotification(activeMode, platform, uri)
         MainActivity.notifyAlarmTriggered(currentLevel)
     }
 
@@ -549,28 +693,59 @@ class BatteryMonitoringService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun startAlarmAudio(platform: String, uriString: String) {
+    private fun ensureAlarmStreamAudible() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            val maxAlarmVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            val curAlarmVol = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
+            if (curAlarmVol < (maxAlarmVol * 0.7).toInt()) {
+                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, (maxAlarmVol * 0.85).toInt(), 0)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to adjust stream volume: ${e.message}")
+        }
+    }
+
+    private fun startCustomStreamOnly(uriString: String) {
         stopAlarmAudio()
         try {
-            // Ensure both Alarm & Music streams have audible volume just like a default system alarm
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (audioManager != null) {
-                try {
-                    val maxAlarmVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-                    val curAlarmVol = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
-                    if (curAlarmVol < (maxAlarmVol * 0.7).toInt()) {
-                        audioManager.setStreamVolume(AudioManager.STREAM_ALARM, (maxAlarmVol * 0.85).toInt(), 0)
+            ensureAlarmStreamAudible()
+            val player = MediaPlayer().apply {
+                setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                isLooping = true
+                setDataSource(applicationContext, Uri.parse(uriString.trim()))
+                setOnPreparedListener { mp ->
+                    if (isAlarmFiring) {
+                        mp.start()
+                        Log.d(TAG, "Custom audio stream started: $uriString")
+                    } else {
+                        mp.release()
                     }
-                    val maxMusicVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                    val curMusicVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                    if (curMusicVol < (maxMusicVol * 0.7).toInt()) {
-                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (maxMusicVol * 0.85).toInt(), 0)
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to adjust stream volume: ${e.message}")
                 }
+                setOnErrorListener { _, what, extra ->
+                    Log.e(TAG, "Custom stream error what=$what extra=$extra; suppressing default alarm.")
+                    stopAlarmAudio()
+                    true
+                }
+                prepareAsync()
             }
+            mediaPlayer = player
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to stream custom URL: ${e.message}")
+            stopAlarmAudio()
+        }
+    }
 
+    private fun playDefaultSystemAlarmOnly() {
+        stopAlarmAudio()
+        try {
+            ensureAlarmStreamAudible()
             val player = MediaPlayer().apply {
                 setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setAudioAttributes(
@@ -581,43 +756,10 @@ class BatteryMonitoringService : Service() {
                 )
                 isLooping = true
             }
-
-            var streamingUrl = false
-            val isCustomStream = uriString.isNotBlank() &&
-                    (uriString.startsWith("http://") || uriString.startsWith("https://")) &&
-                    !uriString.contains("open.spotify.com") &&
-                    !uriString.contains("jiosaavn.com") &&
-                    !uriString.contains("youtube.com") &&
-                    !uriString.contains("youtu.be")
-
-            if (isCustomStream) {
-                try {
-                    player.setDataSource(applicationContext, Uri.parse(uriString.trim()))
-                    player.setOnPreparedListener { mp ->
-                        mp.start()
-                        Log.d(TAG, "Audio stream started successfully: $uriString")
-                    }
-                    player.setOnErrorListener { _, what, extra ->
-                        Log.e(TAG, "MediaPlayer stream error what=$what extra=$extra. Falling back to system alarm.")
-                        playSystemAlarmFallback()
-                        true
-                    }
-                    player.prepareAsync()
-                    streamingUrl = true
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to stream custom URL: ${e.message}")
-                    streamingUrl = false
-                }
-            }
-
-            if (!streamingUrl) {
-                playSystemAlarm(player)
-            }
-
+            playSystemAlarm(player)
             mediaPlayer = player
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to start alarm audio: ${e.message}")
-            playSystemAlarmFallback()
+            Log.e(TAG, "Failed to start default system alarm: ${e.message}")
         }
     }
 
@@ -641,26 +783,6 @@ class BatteryMonitoringService : Service() {
         }
     }
 
-    private fun playSystemAlarmFallback() {
-        try {
-            mediaPlayer?.release()
-            val player = MediaPlayer().apply {
-                setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                isLooping = true
-            }
-            playSystemAlarm(player)
-            mediaPlayer = player
-        } catch (e: Exception) {
-            Log.e(TAG, "System alarm fallback failed: ${e.message}")
-        }
-    }
-
     private fun stopAlarmAudio() {
         try {
             mediaPlayer?.let {
@@ -675,7 +797,7 @@ class BatteryMonitoringService : Service() {
         }
     }
 
-    private fun showAlarmNotification() {
+    private fun showAlarmNotification(activeMode: String, platform: String, uri: String) {
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -683,7 +805,6 @@ class BatteryMonitoringService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
 
-        // Full-screen Intent (brings MainActivity over lockscreen)
         val fullScreenIntent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -692,17 +813,16 @@ class BatteryMonitoringService : Service() {
         }
         val fullScreenPendingIntent = PendingIntent.getActivity(this, 8081, fullScreenIntent, pendingFlags)
 
-        // STOP Action Intent
         val stopIntent = Intent(this, AlarmActionReceiver::class.java).apply {
             action = ACTION_STOP_ALARM
         }
         val stopPendingIntent = PendingIntent.getBroadcast(this, 8082, stopIntent, pendingFlags)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ALARM)
+            Notification.Builder(this, CHANNEL_ALARM_SILENT)
         } else {
             @Suppress("DEPRECATION")
-            Notification.Builder(this).setPriority(Notification.PRIORITY_MAX)
+            Notification.Builder(this).setPriority(Notification.PRIORITY_MAX).setSound(null)
         }
 
         builder.setContentTitle("⚡ Battery Reached $currentLevel%!")
@@ -716,18 +836,19 @@ class BatteryMonitoringService : Service() {
             .setCategory(Notification.CATEGORY_ALARM)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "STOP ALARM", stopPendingIntent)
 
-        // Add direct app launch action if Spotify, JioSaavn, YouTube Music, or other platforms
-        val platformLaunchIntent = createPlatformLaunchIntent(this, musicPlatform, musicUri)
-        if (platformLaunchIntent != null) {
-            val platformPending = PendingIntent.getActivity(this, 8083, platformLaunchIntent, pendingFlags)
-            val actionTitle = when {
-                musicPlatform.contains("Spotify", ignoreCase = true) -> "OPEN SPOTIFY"
-                musicPlatform.contains("JioSaavn", ignoreCase = true) -> "OPEN JIOSAAVN"
-                musicPlatform.contains("YouTube Music", ignoreCase = true) -> "OPEN YT MUSIC"
-                musicPlatform.contains("YouTube", ignoreCase = true) -> "OPEN YOUTUBE"
-                else -> "OPEN MUSIC"
+        if (activeMode == MODE_CUSTOM && isCustomAppPlatform(platform)) {
+            val platformLaunchIntent = createPlatformLaunchIntent(this, platform, uri)
+            if (platformLaunchIntent != null) {
+                val platformPending = PendingIntent.getActivity(this, 8083, platformLaunchIntent, pendingFlags)
+                val actionTitle = when {
+                    platform.contains("Spotify", ignoreCase = true) -> "OPEN SPOTIFY"
+                    platform.contains("JioSaavn", ignoreCase = true) -> "OPEN JIOSAAVN"
+                    platform.contains("YouTube Music", ignoreCase = true) -> "OPEN YT MUSIC"
+                    platform.contains("YouTube", ignoreCase = true) -> "OPEN YOUTUBE"
+                    else -> "OPEN MUSIC"
+                }
+                builder.addAction(android.R.drawable.ic_media_play, actionTitle, platformPending)
             }
-            builder.addAction(android.R.drawable.ic_media_play, actionTitle, platformPending)
         }
 
         notificationManager.notify(NOTIFICATION_ALARM_ID, builder.build())
@@ -795,19 +916,19 @@ class BatteryMonitoringService : Service() {
             }
             notificationManager.createNotificationChannel(monitorChannel)
 
-            // Alarm Channel (High-priority alert, sound, vibration)
-            val alarmChannel = NotificationChannel(
-                CHANNEL_ALARM,
-                "Battery 80% Alarm Alert",
+            val silentAlarmChannel = NotificationChannel(
+                CHANNEL_ALARM_SILENT,
+                "Battery Alarm Alert (Managed Audio)",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Urgent alarm notification when charging hits target threshold"
+                description = "High-priority alarm alert without a competing notification sound"
+                setSound(null, null)
                 enableVibration(true)
                 enableLights(true)
                 lightColor = Color.GREEN
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            notificationManager.createNotificationChannel(alarmChannel)
+            notificationManager.createNotificationChannel(silentAlarmChannel)
         }
     }
 

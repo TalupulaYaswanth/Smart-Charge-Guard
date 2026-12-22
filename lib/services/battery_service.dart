@@ -13,7 +13,38 @@ class BatteryService {
   BatteryService._internal();
 
   static const MethodChannel _channel = MethodChannel('com.chargealarm.app/battery_alarm');
+  static const String modeDefault = 'default';
+  static const String modeCustom = 'custom';
+  static const String defaultPlatform = 'Default Ringtone/URL';
   final Battery _battery = Battery();
+
+  static bool isCustomAppPlatform(String platform) {
+    final lower = platform.toLowerCase();
+    return lower.contains('spotify') ||
+        lower.contains('jiosaavn') ||
+        lower.contains('youtube');
+  }
+
+  static bool isDirectStreamUrl(String uri) {
+    final lower = uri.trim().toLowerCase();
+    return (lower.startsWith('http://') || lower.startsWith('https://')) &&
+        !lower.contains('open.spotify.com') &&
+        !lower.contains('jiosaavn.com') &&
+        !lower.contains('youtube.com') &&
+        !lower.contains('youtu.be');
+  }
+
+  static String resolveTriggerMode(String platform, String uri, {String? explicitMode}) {
+    final hasCustomTarget = isCustomAppPlatform(platform) || isDirectStreamUrl(uri);
+    final normalizedExplicit = explicitMode?.trim().toLowerCase();
+    if (normalizedExplicit == modeDefault && !hasCustomTarget) {
+      return modeDefault;
+    }
+    if (normalizedExplicit == modeCustom) {
+      return hasCustomTarget ? modeCustom : modeDefault;
+    }
+    return hasCustomTarget ? modeCustom : modeDefault;
+  }
 
   bool _isProtectionActive = true;
 
@@ -101,14 +132,23 @@ class BatteryService {
   Future<void> startMonitoring() async {
     final prefs = await SharedPreferences.getInstance();
     final target = prefs.getInt('target_percentage') ?? 80;
-    final platform = prefs.getString('music_platform') ?? 'Spotify';
-    final uri = prefs.getString('music_uri') ?? '';
+    final platform = prefs.getString('music_platform') ?? defaultPlatform;
+    final rawUri = prefs.getString('music_uri') ?? '';
+    final storedMode = prefs.getString('alarm_trigger_mode');
+    final mode = resolveTriggerMode(platform, rawUri, explicitMode: storedMode);
+    final sanitizedUri = mode == modeDefault ? '' : rawUri.trim();
+
+    if (storedMode != mode || rawUri != sanitizedUri) {
+      await prefs.setString('alarm_trigger_mode', mode);
+      await prefs.setString('music_uri', sanitizedUri);
+    }
 
     try {
       await _channel.invokeMethod('startMonitoring', {
         'targetLevel': target,
         'musicPlatform': platform,
-        'musicUri': uri,
+        'musicUri': sanitizedUri,
+        'triggerMode': mode,
       });
       isMonitoringNotifier.value = true;
     } catch (e) {
@@ -143,24 +183,58 @@ class BatteryService {
     }
   }
 
-  /// Updates configured platform, URI, or target level and syncs to native service
-  Future<void> updateConfig({int? targetLevel, String? musicPlatform, String? musicUri}) async {
+  /// Updates configured platform, URI, trigger mode, or target level and syncs to native service
+  Future<void> updateConfig({
+    int? targetLevel,
+    String? musicPlatform,
+    String? musicUri,
+    String? triggerMode,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    if (targetLevel != null) await prefs.setInt('target_percentage', targetLevel);
-    if (musicPlatform != null) await prefs.setString('music_platform', musicPlatform);
-    if (musicUri != null) await prefs.setString('music_uri', musicUri);
+    final nextTarget = targetLevel ?? prefs.getInt('target_percentage') ?? 80;
+    final nextPlatform = musicPlatform ?? prefs.getString('music_platform') ?? defaultPlatform;
+    final nextRawUri = musicUri ?? prefs.getString('music_uri') ?? '';
+    final previousMode = prefs.getString('alarm_trigger_mode');
+    final previousPlatform = prefs.getString('music_platform');
+    final previousUri = prefs.getString('music_uri') ?? '';
+
+    final resolvedMode = resolveTriggerMode(
+      nextPlatform,
+      nextRawUri,
+      explicitMode: triggerMode,
+    );
+    final sanitizedUri = resolvedMode == modeDefault ? '' : nextRawUri.trim();
+
+    await prefs.setInt('target_percentage', nextTarget);
+    await prefs.setString('music_platform', nextPlatform);
+    await prefs.setString('music_uri', sanitizedUri);
+    await prefs.setString('alarm_trigger_mode', resolvedMode);
+
+    final modeChanged = previousMode != resolvedMode ||
+        previousPlatform != nextPlatform ||
+        previousUri != sanitizedUri;
+    if (modeChanged && alarmTriggeredNotifier.value) {
+      await stopAlarm();
+    }
 
     if (_isProtectionActive) {
       await startMonitoring();
     }
   }
 
-  /// Tests alarm audio playback using native MediaPlayer
-  Future<void> triggerMusicPlayback(String platform, String uriInput) async {
+  /// Triggers only the resolved alarm mode via native service
+  Future<void> triggerMusicPlayback(
+    String platform,
+    String uriInput, {
+    String? triggerMode,
+  }) async {
+    final mode = resolveTriggerMode(platform, uriInput, explicitMode: triggerMode);
+    final sanitizedUri = mode == modeDefault ? '' : uriInput.trim();
     try {
       await _channel.invokeMethod('testAlarm', {
         'musicPlatform': platform,
-        'musicUri': uriInput,
+        'musicUri': sanitizedUri,
+        'triggerMode': mode,
       });
       alarmTriggeredNotifier.value = true;
     } catch (e) {
